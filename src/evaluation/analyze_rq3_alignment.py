@@ -102,3 +102,22 @@ agreement_matrix = alignment_matrix(merged_['prediction_rq1'], merged_['predicti
 agreement_matrix.savefig('results/figures/rq3_alignment_heatmap.png', dpi=300)
 scatter_plot_prob = scatter_plot_probabilities(merged_['probability_rq1'], merged_['probability_rq2'])
 scatter_plot_prob.savefig('results/figures/rq3_probability_scatter.png', dpi=300)
+
+
+
+from pandas import DataFrame
+import pandas as pd
+
+
+id = '#nog te bepalen'  # Placeholder for the actual ID column name used in the datasets
+def Merge_results(result_post, result_comment):
+   """"input:
+         result_post: DataFrame containing RQ2 post-based predictions and metadata
+         result_comment: DataFrame containing RQ1 comment-based predictions and metadata
+       output:
+         merged: DataFrame containing the merged results of RQ1 and RQ2 predictions along with metadata
+   """      
+         merged = pd.merge(result_post, result_comment, on=id, how='inner', suffixes=('post', 'comment'))
+   return merged
+
+   
