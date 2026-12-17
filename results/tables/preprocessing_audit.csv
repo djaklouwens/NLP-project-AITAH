@@ -1,0 +1,13 @@
+metric,value
+threads_in,59375
+comment_rows_with_verdict_before_cleaning,59218
+verdicts_stripped_from_posts,0
+dropped_empty_post,1
+dropped_empty_comments,0
+dropped_total,1
+threads_out,59374
+comment_rows_matching_verdict_regex_after,0
+comment_rows_with_forbidden_token_after,0
+acronym_removal_verified,1
+mean_post_tokens,382.0
+mean_comment_tokens,390.0

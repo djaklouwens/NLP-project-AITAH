@@ -1,0 +1,13 @@
+metric,value
+submission_count,11875.0
+agreement_rate,0.6378947368421053
+cohen_kappa,0.2153230169189958
+yta_probability_pearson,0.34650329750948317
+yta_probability_spearman,0.33754964367559
+agreement_count,7575.0
+disagreement_count,4300.0
+accuracy_when_models_agree,0.852013201320132
+rq1_accuracy_when_models_disagree,0.7565116279069768
+rq2_accuracy_when_models_disagree,0.24348837209302326
+disagreement_controversiality_pearson,0.01373784349714928
+disagreement_upvote_ratio_pearson,-0.04288457454640027

@@ -152,5 +152,5 @@ Implemented:
 - `split_and_balance`
 - `train_rq1_comments`
 - `train_rq2_posts`
-
-The evaluation and RQ3 modules are not yet implemented as complete `run(force=False)` pipeline stages.
+- `evaluate_models`
+- `analyze_rq3_alignment`
