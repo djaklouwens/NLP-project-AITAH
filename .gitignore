@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # Ignore all raw data files while keeping the folder on GitHub
 data/raw/*
 !data/raw/.gitkeep
@@ -8,4 +7,4 @@ data/processed/*
 !data/processed/.gitkeep
 *.ndjson
 *.parquet
->>>>>>> d442387fe4ab5fe94335bcf262ecc3c718608b3e
+src/__pycache__/

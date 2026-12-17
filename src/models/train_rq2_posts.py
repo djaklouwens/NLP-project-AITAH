@@ -26,296 +26,168 @@ Outputs:
     - results/tables/rq2_top_features.csv: Top weighted TF-IDF terms for YTA and NTA.
 """
 
+from __future__ import annotations
 
+import logging
+import sys
+from pathlib import Path
+
+import joblib
 import pandas as pd
-import numpy as np
-import torch
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
 
-from transformers import (
-    AutoTokenizer,
-    AutoModelForSequenceClassification,
-    Trainer,
-    TrainingArguments,
-    DataCollatorWithPadding
-)
+from src import config
 
-from torch.utils.data import Dataset
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import accuracy_score, classification_report, f1_score
+logger = logging.getLogger(__name__)
 
+TRAIN_PATH = Path(config.TRAIN_BALANCED_FILE)
+TEST_PATH = Path(config.TEST_FILE)
+MODEL_PATH = Path(config.RQ2_MODEL_FILE)
+PREDICTIONS_PATH = Path(config.RQ2_PREDICTIONS_FILE)
+TOP_FEATURES_PATH = Path(config.RQ2_TOP_FEATURES_FILE)
 
-# 0. Check GPU
-
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-print("Using device:", device)
-
-if torch.cuda.is_available():
-    print("GPU:", torch.cuda.get_device_name(0))
-    print("GPU memory:",
-          round(torch.cuda.get_device_properties(0).total_memory / 1024**3, 2),
-          "GB")
-else:
-    print("WARNING: GPU not available. Running on CPU.")
+TEXT_COLUMN = "post_clean"
+LABEL_COLUMN = "verdict"
+ID_COLUMN = "submission_id"
 
 
-# 1. Prepare data
-
-df = filtered_submissions_df.copy()
-
-df["selftext"] = df["selftext"].fillna("").astype(str)
-
-# Map verdicts to binary labels
-label_mapping = {
-    "Asshole": 1,
-    "YTA": 1,
-    "Not the A-hole": 0,
-    "Not the Asshole": 0,
-    "NTA": 0
-}
-
-# Keep only YTA and NTA submissions
-df["label"] = df["link_flair_text"].map(label_mapping)
-
-df = df.dropna(subset=["label"])
-
-# Balance dataset using undersampling
-
-df_yta = df[df["label"] == 1]
-df_nta = df[df["label"] == 0]
-
-# Randomly select the same number of NTA samples as YTA
-df_nta_balanced = df_nta.sample(
-    n=len(df_yta),
-    random_state=42
-)
-
-# Combine both classes
-df_balanced = pd.concat(
-    [df_yta, df_nta_balanced]
-)
-
-# Shuffle dataset
-df_balanced = df_balanced.sample(
-    frac=1,
-    random_state=42
-).reset_index(drop=True)
-
-df = df_balanced
-
-print(df["label"].value_counts())
-
-X = df["selftext"].tolist()
-y = df["label"].astype(int).tolist()
-
-print("\nNumber of submissions:", len(X))
-print("YTA:", sum(y))
-print("NTA:", len(y) - sum(y))
+def build_pipeline() -> Pipeline:
+    return Pipeline(
+        [
+            ("tfidf", TfidfVectorizer(**config.TFIDF_PARAMS)),
+            ("logreg", LogisticRegression(**config.LOGREG_PARAMS)),
+        ]
+    )
 
 
-# 2. Split into training, validation and test sets
+def extract_top_features(pipeline: Pipeline, top_n: int) -> pd.DataFrame:
+    vectorizer = pipeline.named_steps["tfidf"]
+    classifier = pipeline.named_steps["logreg"]
+    feature_names = vectorizer.get_feature_names_out()
+    coefficients = classifier.coef_
+    classes = list(classifier.classes_)
 
-X_train, X_temp, y_train, y_temp = train_test_split(
-    X, y,
-    test_size=0.30,
-    random_state=42,
-    stratify=y
-)
+    if "YTA" not in classes or "NTA" not in classes:
+        raise ValueError(f"Expected YTA and NTA classes, found {classes}")
 
-X_val, X_test, y_val, y_test = train_test_split(
-    X_temp, y_temp,
-    test_size=0.50,
-    random_state=42,
-    stratify=y_temp
-)
+    if coefficients.shape[0] == 1:
+        class_one_index = 1
+        class_one_coefficients = coefficients[0]
+        if classes[class_one_index] == "YTA":
+            yta_coefficients = class_one_coefficients
+        elif classes[class_one_index] == "NTA":
+            yta_coefficients = -class_one_coefficients
+        else:
+            raise ValueError(f"Unexpected binary classes: {classes}")
+    else:
+        yta_coefficients = coefficients[classes.index("YTA")]
 
-print("\nTraining:", len(X_train))
-print("Validation:", len(X_val))
-print("Test:", len(X_test))
+    nta_coefficients = -yta_coefficients
+    yta_top = yta_coefficients.argsort()[::-1][:top_n]
+    nta_top = nta_coefficients.argsort()[::-1][:top_n]
+
+    rows = [
+        {
+            "rank": rank,
+            "verdict": "YTA",
+            "feature": feature_names[index],
+            "coefficient": float(yta_coefficients[index]),
+        }
+        for rank, index in enumerate(yta_top, start=1)
+    ]
+    rows.extend(
+        {
+            "rank": rank,
+            "verdict": "NTA",
+            "feature": feature_names[index],
+            "coefficient": float(nta_coefficients[index]),
+        }
+        for rank, index in enumerate(nta_top, start=1)
+    )
+    return pd.DataFrame(rows)
 
 
-# 3. Load RoBERTa tokenizer
+def run(force: bool = False) -> pd.DataFrame:
+    if (
+        not force
+        and MODEL_PATH.exists()
+        and PREDICTIONS_PATH.exists()
+        and TOP_FEATURES_PATH.exists()
+    ):
+        logger.info(
+            "train_rq2_posts: outputs exist, skipping (use --force to rebuild)"
+        )
+        return pd.read_parquet(PREDICTIONS_PATH)
 
-model_name = "cardiffnlp/twitter-roberta-base-sentiment-latest"
+    train = pd.read_parquet(TRAIN_PATH)
+    test = pd.read_parquet(TEST_PATH)
 
-tokenizer = AutoTokenizer.from_pretrained(model_name)
+    for required in (TEXT_COLUMN, LABEL_COLUMN):
+        if required not in train.columns:
+            raise ValueError(f"Training data is missing required column: {required}")
+    for required in (TEXT_COLUMN, LABEL_COLUMN):
+        if required not in test.columns:
+            raise ValueError(f"Test data is missing required column: {required}")
+    if ID_COLUMN not in test.columns:
+        raise ValueError(f"Test data is missing required column: {ID_COLUMN}")
 
+    train_text = train[TEXT_COLUMN].fillna("").astype(str)
+    test_text = test[TEXT_COLUMN].fillna("").astype(str)
+    train_labels = train[LABEL_COLUMN].astype(str)
+    test_labels = test[LABEL_COLUMN].astype(str)
 
-# 4. Create PyTorch Dataset
-
-class RedditDataset(Dataset):
-
-    def __init__(self, texts, labels=None):
-        self.texts = texts
-        self.labels = labels
-
-    def __len__(self):
-        return len(self.texts)
-
-    def __getitem__(self, idx):
-
-        encoding = tokenizer(
-            self.texts[idx],
-            truncation=True,
-            max_length=512
+    unexpected_train = set(train_labels.unique()) - set(config.TARGET_VERDICTS)
+    if unexpected_train:
+        raise ValueError(
+            f"Training data contains unexpected verdict labels: {sorted(unexpected_train)}"
         )
 
-        item = {
-            key: torch.tensor(value)
-            for key, value in encoding.items()
+    pipeline = build_pipeline()
+    pipeline.fit(train_text, train_labels)
+
+    predictions = pipeline.predict(test_text)
+    probabilities = pipeline.predict_proba(test_text)
+    classes = list(pipeline.classes_)
+
+    if "YTA" not in classes or "NTA" not in classes:
+        raise ValueError(f"Model did not learn both target classes; found {classes}")
+
+    output = pd.DataFrame(
+        {
+            ID_COLUMN: test[ID_COLUMN].astype(str).to_numpy(),
+            "verdict": test_labels.to_numpy(),
+            "rq2_pred": predictions,
+            "rq2_prob_yta": probabilities[:, classes.index("YTA")],
+            "rq2_prob_nta": probabilities[:, classes.index("NTA")],
         }
+    )
 
-        if self.labels is not None:
-            item["labels"] = torch.tensor(
-                self.labels[idx],
-                dtype=torch.long
-            )
+    top_features = extract_top_features(
+        pipeline,
+        top_n=int(getattr(config, "TOP_N_FEATURES", 25)),
+    )
 
-        return item
+    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    PREDICTIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    TOP_FEATURES_PATH.parent.mkdir(parents=True, exist_ok=True)
 
+    joblib.dump(pipeline, MODEL_PATH)
+    output.to_parquet(PREDICTIONS_PATH, index=False)
+    top_features.to_csv(TOP_FEATURES_PATH, index=False)
 
-train_dataset = RedditDataset(X_train, y_train)
-val_dataset = RedditDataset(X_val, y_val)
-test_dataset = RedditDataset(X_test, y_test)
-
-
-# Dynamically pad sequences within each batch
-
-data_collator = DataCollatorWithPadding(
-    tokenizer=tokenizer
-)
-
-# 5. Load RoBERTa classification model
-
-model = AutoModelForSequenceClassification.from_pretrained(
-    model_name,
-    num_labels=2,
-    ignore_mismatched_sizes=True,
-    id2label={0: "NTA", 1: "YTA"},
-    label2id={"NTA": 0, "YTA": 1}
-)
-
-# 6. Define evaluation metrics
-
-def compute_metrics(eval_pred):
-
-    logits, labels = eval_pred
-
-    predictions = np.argmax(logits, axis=1)
-
-    return {
-        "accuracy": accuracy_score(labels, predictions),
-        "f1": f1_score(labels, predictions)
-    }
+    logger.info(
+        "train_rq2_posts: trained on %d rows and predicted %d test rows",
+        len(train),
+        len(test),
+    )
+    logger.info("Saved RQ2 model to %s", MODEL_PATH)
+    logger.info("Saved RQ2 predictions to %s", PREDICTIONS_PATH)
+    logger.info("Saved RQ2 top features to %s", TOP_FEATURES_PATH)
+    return output
 
 
-# 7. Training parameters (GPU)
-
-training_args = TrainingArguments(
-
-    output_dir="./bert_results",
-
-    num_train_epochs=3,
-
-    # Batch sizes
-    per_device_train_batch_size=8,
-    per_device_eval_batch_size=8,
-
-    # Optimizer
-    learning_rate=2e-5,
-    weight_decay=0.01,
-
-    # Evaluation and saving
-    eval_strategy="epoch",
-    save_strategy="epoch",
-
-    load_best_model_at_end=True,
-    metric_for_best_model="f1",
-
-    # GPU acceleration
-    fp16=torch.cuda.is_available(),
-    dataloader_pin_memory=torch.cuda.is_available(),
-
-    # Logging
-    logging_steps=100,
-    report_to="none"
-)
-
-
-# 8. Train BERT
-
-trainer = Trainer(
-
-    model=model,
-    args=training_args,
-
-    train_dataset=train_dataset,
-    eval_dataset=val_dataset,
-
-    data_collator=data_collator,
-    compute_metrics=compute_metrics
-
-)
-
-print("\nStarting BERT training...")
-
-trainer.train()
-
-
-# 9. Evaluate on the test set
-
-predictions = trainer.predict(test_dataset)
-
-predicted_labels = np.argmax(
-    predictions.predictions,
-    axis=1
-)
-
-print("\nTest set performance:")
-
-print(classification_report(
-    y_test,
-    predicted_labels,
-    labels=[0, 1],
-    target_names=["NTA", "YTA"]
-))
-
-
-# 10. Store predictions
-
-results = pd.DataFrame({
-
-    "selftext": X_test,
-
-    "actual_verdict": [
-        "NTA" if y == 0 else "YTA"
-        for y in y_test
-    ],
-
-    "predicted_verdict": [
-        "NTA" if y == 0 else "YTA"
-        for y in predicted_labels
-    ]
-
-})
-
-print(results.head())
-
-
-# 11. Save results
-
-results.to_csv(
-    "bert_predictions.csv",
-    index=False
-)
-
-
-# 12. Save trained model and tokenizer
-
-trainer.save_model("./bert_final_model")
-
-tokenizer.save_pretrained("./bert_final_model")
-
-print("\nTraining completed!")
-print("Predictions saved to bert_predictions.csv")
-print("Model saved to bert_final_model")
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    run(force="--force" in sys.argv)

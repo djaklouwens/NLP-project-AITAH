@@ -62,7 +62,16 @@ def get_unambiguous_verdict(text):
     return next(iter(matches)) if len(matches) == 1 else None
 
 
-def run(include_direct_subcomments=True):
+def run(include_direct_subcomments=True, force: bool = False):
+    if (
+        not force
+        and OUT_THREADS_PATH.exists()
+        and OUT_CSV_PATH.exists()
+        and OUT_PNG_PATH.exists()
+    ):
+        print(f"[extract_labels] Outputs exist, skipping (use --force to rebuild)")
+        return
+
     t0 = time.perf_counter()
     OUT_THREADS_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_CSV_PATH.parent.mkdir(parents=True, exist_ok=True)

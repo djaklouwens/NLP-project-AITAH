@@ -123,7 +123,26 @@ def run(force: bool = False) -> pd.DataFrame:
     df = df.loc[~(empty_post | empty_comments)].reset_index(drop=True)
     n_out = len(df)
 
+    leak_tokens = {t.lower() for t in config.VERDICT_LEAK_TOKENS}
+
+    bad_regex = df[df["comments_clean"].apply(has_verdict)]
+    bad_tokens = df[df["comments_tokens"].apply(lambda toks: bool(leak_tokens.intersection(toks)))]
+
+    print("Regex matches left:", len(bad_regex))
+    for idx, row in bad_regex.head(15).iterrows():
+        print(f"--- row {idx} ---")
+        print("MATCHES:", VERDICT_RE.findall(row["comments_clean"]))
+        print("RAW:    ", repr(row[COMMENTS_COL][:300]))
+        print("CLEAN:  ", repr(row["comments_clean"][:300]))
+
+    print("\nToken matches left:", len(bad_tokens))
+    for idx, row in bad_tokens.iterrows():
+        print(f"--- row {idx} ---")
+        print("MATCHED TOKENS:", leak_tokens.intersection(row["comments_tokens"]))
+        print("CLEAN:         ", repr(row["comments_clean"][:300]))
+
     regex_left, tokens_left = count_leaks(df["comments_clean"], df["comments_tokens"])
+    
     if regex_left or tokens_left:
         raise ValueError(
             f"Verdict leakage: {regex_left} comment rows still match the verdict regex and "

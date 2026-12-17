@@ -102,6 +102,8 @@ RQ2_MODEL_FILE = MODELS_DIR / "rq2_posts_tfidf_logreg.joblib"
 # Results
 RQ1_PREDICTIONS_FILE = TABLES_DIR / "rq1_test_predictions.parquet"
 RQ2_PREDICTIONS_FILE = TABLES_DIR / "rq2_test_predictions.parquet"
+RQ1_TOP_FEATURES_FILE = TABLES_DIR / "rq1_top_features.csv"
+RQ2_TOP_FEATURES_FILE = TABLES_DIR / "rq2_top_features.csv"
 
 # =============================================================================
 # 2. Pushshift Dataset Schema & Filtering Constants

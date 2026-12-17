@@ -83,7 +83,16 @@ REMOVED_MARKERS = {"", "[removed]", "[deleted]"}
 CHUNK_SIZE = 250_000
 
 
-def run():
+def run(force: bool = False):
+    if (
+        not force
+        and OUT_SUBS_PATH.exists()
+        and OUT_COMS_PATH.exists()
+        and OUT_STATS_PATH.exists()
+    ):
+        print(f"[load_and_link] Outputs exist, skipping (use --force to rebuild)")
+        return
+
     t0 = time.perf_counter()
     INTERIM_DIR.mkdir(parents=True, exist_ok=True)
     OUT_STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
