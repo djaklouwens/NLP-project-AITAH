@@ -5,7 +5,6 @@ verdict predictions on the shared unseen test set.
 Inputs:
     - RQ1 and RQ2 test predictions from src/config.py
     - data/processed/test.parquet
-    - RQ1 and RQ2 trained pipelines from src/config.py
 
 Outputs:
     - results/tables/rq3_alignment_metrics.csv
@@ -20,18 +19,15 @@ import logging
 from pathlib import Path
 import sys
 
-import joblib
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 from sklearn.metrics import cohen_kappa_score
 
 from src import config
-
-logger = logging.getLogger(__name__)
+from src.progress import ProgressReporter, get_progress
 
 ID_COLUMN = "submission_id"
 LABEL_COLUMN = "verdict"
@@ -66,7 +62,7 @@ def load_aligned_data() -> pd.DataFrame:
         RQ2_PREDICTION_COLUMN,
         RQ2_PROBABILITY_COLUMN,
     }
-    required_test = {ID_COLUMN, LABEL_COLUMN, "post_clean", "comments_clean"}
+    required_test = {ID_COLUMN, LABEL_COLUMN}
     for frame_name, frame, required in (
         ("RQ1 predictions", rq1, required_rq1),
         ("RQ2 predictions", rq2, required_rq2),
@@ -252,66 +248,19 @@ def save_probability_scatter(merged: pd.DataFrame) -> None:
     plt.close(figure)
 
 
-def top_contributions(
-    pipeline,
-    texts: pd.Series,
-    predictions: pd.Series,
-    top_n: int = 5,
-) -> list[str]:
-    vectorizer = pipeline.named_steps["tfidf"]
-    classifier = pipeline.named_steps["logreg"]
-    classes = list(classifier.classes_)
-    if "YTA" not in classes or "NTA" not in classes:
-        raise ValueError(f"Expected YTA and NTA model classes, found {classes}")
-
-    coefficients = classifier.coef_[0]
-    if classes[1] == "NTA":
-        coefficients = -coefficients
-
-    matrix = vectorizer.transform(texts.fillna("").astype(str))
-    feature_names = vectorizer.get_feature_names_out()
-    results = []
-    for row_index, prediction in enumerate(predictions):
-        row = matrix.getrow(row_index)
-        contributions = row.data * coefficients[row.indices]
-        order = np.argsort(contributions)
-        if prediction == "YTA":
-            order = order[::-1]
-        selected = order[:top_n]
-        results.append(
-            ", ".join(
-                f"{feature_names[row.indices[index]]} ({contributions[index]:+.4f})"
-                for index in selected
-            )
-        )
-    return results
-
-
 def disagreement_cases(merged: pd.DataFrame) -> pd.DataFrame:
-    disagreements = merged.loc[
+    return merged.loc[
         merged[RQ1_PREDICTION_COLUMN] != merged[RQ2_PREDICTION_COLUMN]
     ].copy()
-    disagreements["rq1_top_comment_features"] = ""
-    disagreements["rq2_top_post_features"] = ""
-    if disagreements.empty:
-        return disagreements
-
-    rq1_model = joblib.load(config.RQ1_MODEL_FILE)
-    rq2_model = joblib.load(config.RQ2_MODEL_FILE)
-    disagreements["rq1_top_comment_features"] = top_contributions(
-        rq1_model,
-        disagreements["comments_clean"],
-        disagreements[RQ1_PREDICTION_COLUMN],
-    )
-    disagreements["rq2_top_post_features"] = top_contributions(
-        rq2_model,
-        disagreements["post_clean"],
-        disagreements[RQ2_PREDICTION_COLUMN],
-    )
-    return disagreements
 
 
-def run(force: bool = False) -> pd.DataFrame:
+def run(
+    force: bool = False,
+    progress: ProgressReporter | None = None,
+) -> pd.DataFrame:
+    progress = get_progress(progress, "analyze_rq3_alignment")
+    progress.start(total_steps=5)
+
     output_paths = (
         METRICS_PATH,
         HEATMAP_PATH,
@@ -319,31 +268,37 @@ def run(force: bool = False) -> pd.DataFrame:
         DISAGREEMENTS_PATH,
     )
     if not force and all(path.exists() for path in output_paths):
-        logger.info(
-            "analyze_rq3_alignment: outputs exist, skipping (use --force to rebuild)"
-        )
+        progress.skip("RQ3 outputs already exist; use --force to rebuild")
         return pd.read_csv(METRICS_PATH)
 
     config.TABLES_DIR.mkdir(parents=True, exist_ok=True)
     config.FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     config.ERROR_ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
 
+    progress.step("Load and align RQ1/RQ2 predictions with the shared test metadata.")
     merged = load_aligned_data()
+
+    progress.step("Calculate model agreement, probability correlations, and disagreements.")
     metrics = alignment_metrics(merged)
     disagreements = disagreement_cases(merged)
 
+    progress.step(
+        f"Save alignment metrics to {METRICS_PATH} and disagreeing cases to "
+        f"{DISAGREEMENTS_PATH}."
+    )
     metrics.to_csv(METRICS_PATH, index=False)
     disagreements.to_csv(DISAGREEMENTS_PATH, index=False)
+
+    progress.step(f"Render the RQ1/RQ2 prediction alignment heatmap to {HEATMAP_PATH}.")
     save_alignment_heatmap(merged)
+
+    progress.step(f"Render the YTA probability scatter plot to {SCATTER_PATH}.")
     save_probability_scatter(merged)
 
-    logger.info(
-        "Analyzed alignment for %d submissions; %d predictions disagree",
-        len(merged),
-        len(disagreements),
+    progress.detail(
+        f"Analyzed {len(merged):,} submissions; {len(disagreements):,} predictions disagree."
     )
-    logger.info("Saved RQ3 metrics to %s", METRICS_PATH)
-    logger.info("Saved RQ3 disagreement cases to %s", DISAGREEMENTS_PATH)
+    progress.complete()
     return metrics
 
 

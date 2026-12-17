@@ -36,8 +36,7 @@ from pathlib import Path
 import pandas as pd
 
 from src import config
-
-logger = logging.getLogger(__name__)
+from src.progress import ProgressReporter, get_progress
 
 INPUT_PATH = Path(config.INTERIM_DATA_DIR) / "labeled_threads.parquet"
 OUTPUT_PATH = Path(config.PROCESSED_DATA_DIR) / "preprocessed_threads.parquet"
@@ -111,15 +110,23 @@ def count_leaks(clean_texts: pd.Series, token_lists: pd.Series) -> tuple[int, in
     return regex_hits, token_hits
 
 
-def run(force: bool = False) -> pd.DataFrame:
+def run(
+    force: bool = False,
+    progress: ProgressReporter | None = None,
+) -> pd.DataFrame:
+    progress = get_progress(progress, "preprocess")
+    progress.start(total_steps=4)
+
     if OUTPUT_PATH.exists() and not force:
-        logger.info("preprocess: %s exists, skipping (use --force to rebuild)", OUTPUT_PATH)
+        progress.skip(f"{OUTPUT_PATH} already exists; use --force to rebuild")
         return pd.read_parquet(OUTPUT_PATH)
 
+    progress.step(f"Load labeled threads from {INPUT_PATH}.")
     df = pd.read_parquet(INPUT_PATH)
     n_in = len(df)
-    logger.info("preprocess: loaded %d threads from %s", n_in, INPUT_PATH)
+    progress.detail(f"Loaded {n_in:,} threads.")
 
+    progress.step("Clean post and comment text, remove RQ1 verdict terms, and tokenize.")
     raw_comment_hits = int(df[COMMENTS_COL].apply(has_verdict).sum())
 
     df["comments_clean"] = df[COMMENTS_COL].apply(clean_text, remove_verdicts=True)
@@ -129,6 +136,7 @@ def run(force: bool = False) -> pd.DataFrame:
     df["post_tokens"] = df["post_clean"].apply(tokenize)
     df["comments_tokens"] = df["comments_clean"].apply(tokenize)
 
+    progress.step("Drop empty model inputs and verify that comment verdict leakage is absent.")
     empty_post = df["post_clean"].str.len() == 0
     empty_comments = df["comments_clean"].str.len() == 0
     df = df.loc[~(empty_post | empty_comments)].reset_index(drop=True)
@@ -141,6 +149,11 @@ def run(force: bool = False) -> pd.DataFrame:
             f"{tokens_left} rows contain a forbidden token. Extend VERDICT_STRIP_PATTERNS."
         )
 
+    progress.detail(
+        f"Retained {n_out:,} threads; {raw_comment_hits:,} comment rows contained "
+        "verdict terms before cleaning."
+    )
+    progress.step(f"Save processed threads to {OUTPUT_PATH} and audit to {AUDIT_PATH}.")
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(OUTPUT_PATH, index=False)
 
@@ -165,7 +178,8 @@ def run(force: bool = False) -> pd.DataFrame:
     AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
     audit.to_csv(AUDIT_PATH, index=False)
 
-    logger.info("preprocess: kept %d of %d threads -> %s", n_out, n_in, OUTPUT_PATH)
+    progress.detail(f"Saved {n_out:,} processed threads.")
+    progress.complete()
     return df
 
 

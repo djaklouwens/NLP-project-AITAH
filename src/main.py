@@ -1,14 +1,13 @@
 """Command-line orchestrator for the AITA verdict prediction pipeline.
 
 Run the complete pipeline from the repository root with ``python -m src.main``.
-Each pipeline module must expose a ``run(force: bool = False)`` function.
+Each pipeline module must expose a ``run(force=False, progress=None)`` function.
 """
 
 import argparse
 import importlib
 import logging
 import sys
-import time
 from pathlib import Path
 from types import ModuleType
 from typing import Callable, Optional, Sequence, Tuple
@@ -16,10 +15,12 @@ from typing import Callable, Optional, Sequence, Tuple
 
 if __package__:
     from . import config
+    from .progress import ProgressReporter
 else:
     # Allow ``python src/main.py`` as well as ``python -m src.main``.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from src import config
+    from src.progress import ProgressReporter
 
 
 Stage = Tuple[str, str]
@@ -72,7 +73,7 @@ def _get_stage_runner(module_name: str) -> Optional[Callable[..., object]]:
     runner = getattr(module, "run", None)
     if not callable(runner):
         LOGGER.error(
-            "Pipeline stage module %s does not expose run(force=False); "
+            "Pipeline stage module %s does not expose a compatible run() function; "
             "This stage is not yet implemented or is missing the required run() function.",
             module_name,
         )
@@ -87,6 +88,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         format="%(asctime)s %(levelname)s %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     args = _parse_args(argv)
 
     if "all" in args.stages and len(args.stages) != 1:
@@ -106,16 +109,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         selected = set(STAGE_NAMES if args.stages == ["all"] else args.stages)
         stages_to_run = [(name, module) for name, module in STAGES if name in selected]
 
-    for index, (name, module_name) in enumerate(stages_to_run, start=1):
+    for name, module_name in stages_to_run:
         runner = _get_stage_runner(module_name)
         if runner is None:
             return 1
 
-        LOGGER.info("Starting stage %d/%d: %s", index, len(stages_to_run), name)
-        started = time.perf_counter()
-        runner(force=args.force)
-        elapsed = time.perf_counter() - started
-        LOGGER.info("Completed stage %s in %.2f seconds", name, elapsed)
+        progress = ProgressReporter(
+            name,
+            stage_number=STAGE_NAMES.index(name) + 1,
+            total_stages=len(STAGES),
+        )
+        runner(force=args.force, progress=progress)
 
     LOGGER.info("Pipeline completed successfully.")
     return 0

@@ -29,6 +29,7 @@ import pandas as pd
 from sklearn.metrics import classification_report, confusion_matrix, ConfusionMatrixDisplay
 
 from src import config
+from src.progress import ProgressReporter, get_progress
 
 logger = logging.getLogger(__name__)
 
@@ -218,7 +219,13 @@ def save_metrics_latex(metrics: pd.DataFrame, output_path: Path) -> None:
     output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def run(force: bool = False) -> pd.DataFrame:
+def run(
+    force: bool = False,
+    progress: ProgressReporter | None = None,
+) -> pd.DataFrame:
+    progress = get_progress(progress, "evaluate_models")
+    progress.start(total_steps=5)
+
     output_paths = (
         METRICS_CSV_PATH,
         METRICS_TEX_PATH,
@@ -229,25 +236,33 @@ def run(force: bool = False) -> pd.DataFrame:
         Path(config.FIGURES_DIR) / "rq2_confusion_matrix_normalized.png",
     )
     if not force and all(path.exists() for path in output_paths):
-        logger.info("evaluate_models: outputs exist, skipping (use --force to rebuild)")
+        progress.skip("evaluation outputs already exist; use --force to rebuild")
         return pd.read_csv(METRICS_CSV_PATH)
 
     config.TABLES_DIR.mkdir(parents=True, exist_ok=True)
     config.FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
+    progress.step("Load RQ1/RQ2 predictions and verify they cover the same test submissions.")
     merged, actual = load_aligned_predictions()
     rq1_predictions = merged[RQ1_PREDICTION_COLUMN]
     rq2_predictions = merged[RQ2_PREDICTION_COLUMN]
+
+    progress.step("Calculate precision, recall, F1, and accuracy for both models.")
     metrics = build_metrics_table(actual, rq1_predictions, rq2_predictions)
 
+    progress.step(f"Save comparison metrics as CSV and LaTeX under {config.TABLES_DIR}.")
     metrics.to_csv(METRICS_CSV_PATH, index=False)
     save_metrics_latex(metrics, METRICS_TEX_PATH)
+
+    progress.step("Generate raw and normalized confusion matrices for both models.")
     save_confusion_matrix(actual, rq1_predictions, "rq1")
     save_confusion_matrix(actual, rq2_predictions, "rq2")
+
+    progress.step(f"Plot the RQ1/RQ2 metrics comparison to {METRICS_FIGURE_PATH}.")
     save_metrics_plot(metrics)
 
-    logger.info("Evaluated %d shared test submissions", len(merged))
-    logger.info("Saved model metrics to %s", METRICS_CSV_PATH)
+    progress.detail(f"Evaluated {len(merged):,} shared test submissions.")
+    progress.complete()
     return metrics
 
 

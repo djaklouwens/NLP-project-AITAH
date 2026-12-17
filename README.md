@@ -14,6 +14,12 @@ The pipeline uses `YTA` ("You're the Asshole") and `NTA` ("Not the Asshole") as 
 - Python 3.11 or 3.12 (a virtual environment is recommended)
 - The packages in `requirements.txt`
 
+On Windows and Linux, `requirements.txt` installs a CUDA 13.2 PyTorch build so
+the training stages can use an available NVIDIA GPU. Use a compatible NVIDIA
+driver; the PyTorch wheel includes the CUDA runtime, so a separate CUDA Toolkit
+installation is not required. On macOS, the requirements install the platform's
+standard PyTorch build, which can use MPS when available.
+
 Create and activate a virtual environment from the repository root:
 
 ```powershell
@@ -22,6 +28,16 @@ py -3.11 -m venv .venv
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
+
+Check whether PyTorch can use your NVIDIA GPU:
+
+```powershell
+python -c "import torch; print('PyTorch:', torch.__version__); print('CUDA runtime:', torch.version.cuda); print('CUDA available:', torch.cuda.is_available()); print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'not detected')"
+```
+
+The training scripts log their selected device. If CUDA is unavailable, confirm
+that you installed the requirements into the same environment used to run the
+pipeline and that the NVIDIA driver supports the installed CUDA runtime.
 
 On macOS or Linux:
 
@@ -83,6 +99,31 @@ python -m src.main --stages split_and_balance
 
 Stage names must be valid and can be supplied in any order on the command line, but the pipeline always executes selected stages in the order listed in `src/main.py`. Do not combine `all` with individual stage names.
 
+### Progress Reporting
+
+The terminal reports each stage's position in the full pipeline and each
+stage-local step, for example:
+
+```text
+[Stage 5/8: train_rq1_comments | Step 6/7] Fine-tune DistilBERT ...
+```
+
+Step descriptions identify the work being done, and completion messages include
+elapsed time. Data-loading steps periodically report scan counts. Tokenization
+and model-training steps may take longer depending on dataset size and hardware;
+Hugging Face also displays its batch/epoch progress during training.
+
+### Run from a Stage Forward
+
+Use `--from-stage` to start at a stage and run it together with every later stage in pipeline order. Earlier stages are skipped:
+
+```powershell
+python -m src.main --from-stage preprocess
+python -m src.main --from-stage train_rq1_comments --force
+```
+
+The stage must be one of the names in the pipeline table above. `--from-stage` cannot be combined with `--stages`. Add `--force` to rebuild outputs instead of letting stages skip existing files.
+
 ### Rebuilding Existing Outputs
 
 By default, stages that produce existing files skip regeneration. Use `--force` to rebuild selected or all stages:
@@ -116,18 +157,29 @@ Important settings include:
 | `RAW_SUBMISSIONS_FILE`, `RAW_COMMENTS_FILE` | Raw input NDJSON paths |
 | `SUBMISSIONS_CLEAN_FILE`, `COMMENTS_LINKED_FILE`, `LABELED_THREADS_FILE` | Interim parquet outputs |
 | `PREPROCESSED_THREADS_FILE`, `TRAIN_BALANCED_FILE`, `TEST_FILE` | Processed training and test sets |
-| `RQ1_MODEL_FILE`, `RQ2_MODEL_FILE` | Serialized model paths |
+| `RQ1_MODEL_FILE`, `RQ2_MODEL_FILE` | DistilBERT model and tokenizer directories |
 | `TARGET_VERDICTS` | The target labels, normally `YTA` and `NTA` |
 | `TOP_K_COMMENTS` | Number of top comments aggregated per submission |
 | `RANDOM_SEED` | Reproducibility seed for splitting and sampling |
 | `TEST_SIZE` | Fraction of submissions reserved for testing |
 | `MAKE_BALANCED_TEST_VIEW` | Whether to additionally write a balanced test view |
-| `TFIDF_PARAMS` | TF-IDF vectorizer settings |
-| `LOGREG_PARAMS` | Logistic regression settings |
-| `TOP_N_FEATURES` | Number of top model features to report |
+| `DISTILBERT_PARAMS` | Model name, max token length, epochs, batch sizes, learning rate, weight decay, and seed |
 | `STRIP_VERDICTS_FROM_POSTS` | Whether verdict text is stripped from post bodies |
 
 Changing paths or filenames in `src/config.py` updates the constants used by the pipeline. Keep related input/output paths consistent, and run affected stages with `--force` after changing data-related settings.
+
+### Running Model and Analysis Stages Individually
+
+The first training run downloads `distilbert-base-uncased` from Hugging Face and fine-tunes it. Reuse the same held-out split for both models and refresh downstream reports after training:
+
+```powershell
+py -3.11 -m src.main --stages train_rq1_comments --force
+py -3.11 -m src.main --stages train_rq2_posts --force
+py -3.11 -m src.main --stages evaluate_models --force
+py -3.11 -m src.main --stages analyze_rq3_alignment --force
+```
+
+The model stages save model weights and tokenizers under the configured model directories. Predictions retain the existing parquet schemas used by evaluation and RQ3.
 
 ## Generated Files
 

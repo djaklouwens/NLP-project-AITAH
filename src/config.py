@@ -15,9 +15,8 @@ Configuration to define:
     - Verdict labels: target classes ('YTA', 'NTA') and comprehensive case-insensitive regex
       patterns matching acronym variants (e.g., YTA, Y.T.A., you're the asshole, NTA, N.T.A.,
       not the asshole) for both label extraction and acronym stripping.
-    - Reproducibility & modeling constants: RANDOM_SEED (e.g., 42), TEST_SIZE (e.g., 0.2),
-      TOP_K_COMMENTS (3), TF-IDF parameters (ngram_range, max_features, min_df), and
-      Logistic Regression parameters (C, max_iter, solver).
+    - Reproducibility & modeling constants: RANDOM_SEED, TEST_SIZE, TOP_K_COMMENTS,
+      and DistilBERT model/training parameters.
 
 Outputs:
     None (imported as constants/dataclasses by other modules).
@@ -99,14 +98,12 @@ TRAIN_BALANCED_FILE = PROCESSED_DATA_DIR / "train_balanced.parquet"
 TEST_FILE = PROCESSED_DATA_DIR / "test.parquet"
 
 # Saved models
-RQ1_MODEL_FILE = MODELS_DIR / "rq1_comments_tfidf_logreg.joblib"
-RQ2_MODEL_FILE = MODELS_DIR / "rq2_posts_tfidf_logreg.joblib"
+RQ1_MODEL_FILE = MODELS_DIR / "rq1_comments_distilbert"
+RQ2_MODEL_FILE = MODELS_DIR / "rq2_posts_distilbert"
 
 # Results
 RQ1_PREDICTIONS_FILE = TABLES_DIR / "rq1_test_predictions.parquet"
 RQ2_PREDICTIONS_FILE = TABLES_DIR / "rq2_test_predictions.parquet"
-RQ1_TOP_FEATURES_FILE = TABLES_DIR / "rq1_top_features.csv"
-RQ2_TOP_FEATURES_FILE = TABLES_DIR / "rq2_top_features.csv"
 
 # =============================================================================
 # 2. Pushshift Dataset Schema & Filtering Constants
@@ -177,23 +174,16 @@ RANDOM_SEED = 42
 TEST_SIZE = 0.2
 BALANCE_TEST_SET = False  # Whether to balance the test set for evaluation (default: False)
 
-TFIDF_PARAMS = {
-    "ngram_range": (1, 2),       # Unigrams + bigrams
-    "max_features": 20_000,
-    "min_df": 5,
-    "max_df": 0.95,
-    "sublinear_tf": True,
-    "lowercase": False,          # We will lowercase text in preprocessing, so no need to lowercase again in TF-IDF vectorizer
+DISTILBERT_PARAMS = {
+    "model_name": "distilbert-base-uncased",
+    "max_length": 256,
+    "epochs": 3,
+    "train_batch_size": 8,
+    "eval_batch_size": 16,
+    "learning_rate": 2e-5,
+    "weight_decay": 0.01,
+    "seed": RANDOM_SEED,
 }
-
-LOGREG_PARAMS = {
-    "C": 1.0,
-    "max_iter": 1000,
-    "solver": "lbfgs",
-    "random_state": RANDOM_SEED,
-}
-
-TOP_N_FEATURES = 25  # Number of top features to display in model interpretation (e.g., top positive/negative coefficients)
 
 
 def ensure_directories() -> None:

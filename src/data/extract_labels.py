@@ -30,7 +30,6 @@ Outputs:
 from collections import defaultdict
 from pathlib import Path
 import re
-import time
 
 import matplotlib
 matplotlib.use("Agg")
@@ -38,6 +37,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from src import config
+from src.progress import ProgressReporter, get_progress
 
 INTERIM_DIR = Path(getattr(config, "INTERIM_DATA_DIR", "data/interim"))
 RESULTS_DIR = Path(getattr(config, "RESULTS_DIR", "results"))
@@ -62,23 +62,28 @@ def get_unambiguous_verdict(text):
     return next(iter(matches)) if len(matches) == 1 else None
 
 
-def run(include_direct_subcomments=True, force: bool = False):
+def run(
+    include_direct_subcomments: bool = True,
+    force: bool = False,
+    progress: ProgressReporter | None = None,
+):
+    progress = get_progress(progress, "extract_labels")
+    progress.start(total_steps=5)
+
     if (
         not force
         and OUT_THREADS_PATH.exists()
         and OUT_CSV_PATH.exists()
         and OUT_PNG_PATH.exists()
     ):
-        print(f"[extract_labels] Outputs exist, skipping (use --force to rebuild)")
+        progress.skip("outputs already exist; use --force to rebuild")
         return
 
-    t0 = time.perf_counter()
     OUT_THREADS_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_CSV_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PNG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-    # 1. Laad schone submissions en gekoppelde comments
-    print("[1/4] Laden van interim parquet-bestanden...")
+    progress.step("Load cleaned submissions and linked comments; remove bot and deleted comments.")
     subs = pd.read_parquet(SUBS_PATH)
     subs["submission_id"] = subs["id"].astype(str)
 
@@ -87,7 +92,6 @@ def run(include_direct_subcomments=True, force: bool = False):
         "score", "stickied", "distinguished", "controversiality", "is_top_level",
     ])
 
-    # 2. Verwijder bots, moderators en verwijderde comments
     is_bot = (
         coms["author"].fillna("").str.strip().str.match(BOT_REGEX)
         | coms["stickied"].fillna(False)
@@ -96,8 +100,9 @@ def run(include_direct_subcomments=True, force: bool = False):
     is_deleted = coms["body"].fillna("").str.strip().str.lower().isin({"", "[deleted]", "[removed]"})
     coms = coms.loc[~is_bot & ~is_deleted].copy()
 
-    # 3. Bepaal ground-truth verdict op basis van de hoogst scorende top-level comment
-    print("[2/4] Bepalen van ground-truth YTA/NTA verdicts...")
+    progress.step(
+        "Find each submission's ground-truth verdict from its highest-scoring top-level comment."
+    )
     top_level = coms.loc[coms["is_top_level"]].copy()
     top_level["verdict"] = top_level["body"].map(get_unambiguous_verdict)
 
@@ -111,8 +116,10 @@ def run(include_direct_subcomments=True, force: bool = False):
     valid_verdicts = winning.loc[winning["verdict"].isin(TARGET_VERDICTS)]
     subs_labeled = subs.merge(valid_verdicts, on="name", how="inner")
 
-    # 4. Selecteer top-3 top-level comments + directe sub-comments (1 niveau diep)
-    print(f"[3/4] Aggregeren van top-{TOP_K} comments voor {len(subs_labeled):,} posts...")
+    progress.step(
+        f"Aggregate up to {TOP_K} comments and replies for {len(subs_labeled):,} posts; "
+        "this loops through the selected comment threads."
+    )
     coms_kept = coms.loc[coms["link_id"].isin(set(subs_labeled["name"]))]
 
     top3 = (
@@ -135,7 +142,9 @@ def run(include_direct_subcomments=True, force: bool = False):
         top3_by_post[link_id].append((cname, body.strip(), float(controv)))
 
     thread_rows = []
-    for link_id, items in top3_by_post.items():
+    for thread_number, (link_id, items) in enumerate(top3_by_post.items(), start=1):
+        if thread_number % 5_000 == 0:
+            progress.detail(f"Assembled {thread_number:,} comment threads.")
         parts, controvs = [], []
         for rank, (cname, body, controv) in enumerate(items, start=1):
             parts.append(f"[TOP COMMENT {rank}]\n{body}")
@@ -154,10 +163,12 @@ def run(include_direct_subcomments=True, force: bool = False):
         "top3_comments_raw", "verdict", "score", "upvote_ratio", "controversiality",
     ]
     labeled_threads = subs_labeled.merge(pd.DataFrame(thread_rows), on="name", how="inner")[final_cols]
+    progress.step(f"Write labeled threads to {OUT_THREADS_PATH}.")
     labeled_threads.to_parquet(OUT_THREADS_PATH, index=False)
 
-    # 5. Verdict-verdeling opslaan als CSV en bar chart
-    print("[4/4] Opslaan van verdict-verdeling (CSV & PNG)...")
+    progress.step(
+        f"Write verdict-distribution CSV and chart to {OUT_CSV_PATH} and {OUT_PNG_PATH}."
+    )
     counts = labeled_threads["verdict"].value_counts().reindex(["NTA", "YTA"], fill_value=0)
     dist_df = pd.DataFrame({
         "verdict": counts.index,
@@ -174,8 +185,9 @@ def run(include_direct_subcomments=True, force: bool = False):
     plt.savefig(OUT_PNG_PATH, dpi=300)
     plt.close()
 
-    print(f"\nKlaar in {time.perf_counter() - t0:.1f}s ({len(labeled_threads):,} posts).")
-    print(dist_df.to_string(index=False))
+    progress.detail(f"Prepared {len(labeled_threads):,} labeled posts.")
+    progress.detail(dist_df.to_string(index=False))
+    progress.complete()
     return labeled_threads, dist_df
 
 

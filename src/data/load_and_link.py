@@ -39,6 +39,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from src import config
+from src.progress import ProgressReporter, get_progress
 
 try:
     import orjson
@@ -83,22 +84,29 @@ REMOVED_MARKERS = {"", "[removed]", "[deleted]"}
 CHUNK_SIZE = 250_000
 
 
-def run(force: bool = False):
+def run(
+    force: bool = False,
+    progress: ProgressReporter | None = None,
+):
+    progress = get_progress(progress, "load_and_link")
+    progress.start(total_steps=3)
+
     if (
         not force
         and OUT_SUBS_PATH.exists()
         and OUT_COMS_PATH.exists()
         and OUT_STATS_PATH.exists()
     ):
-        print(f"[load_and_link] Outputs exist, skipping (use --force to rebuild)")
+        progress.skip("outputs already exist; use --force to rebuild")
         return
 
     t0 = time.perf_counter()
     INTERIM_DIR.mkdir(parents=True, exist_ok=True)
     OUT_STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-    # 1. Laad submissions en filter verwijderde/lege posts direct weg
-    print(f"[1/3] Laden van submissions uit {RAW_SUBS_PATH}...")
+    progress.step(
+        f"Read and filter raw submissions from {RAW_SUBS_PATH}; duration depends on file size."
+    )
     rows = []
     with open(RAW_SUBS_PATH, READ_MODE, **OPEN_KWARGS) as f:
         for line in f:
@@ -126,10 +134,14 @@ def run(force: bool = False):
 
     subs_clean.to_parquet(OUT_SUBS_PATH, index=False)
     valid_names = set(subs_clean["name"])
-    print(f"      -> {len(subs_clean):,} van {initial_subs:,} submissions behouden.")
+    progress.detail(
+        f"Kept {len(subs_clean):,} of {initial_subs:,} submissions."
+    )
 
-    # 2. Stream comments in chunks, koppel aan behouden submissions en schrijf direct weg
-    print(f"[2/3] Streamen en koppelen van comments uit {RAW_COMS_PATH}...")
+    progress.step(
+        f"Stream all comments from {RAW_COMS_PATH}, link valid submissions, and write "
+        "Parquet chunks; scanning this file is often the longest data-loading step."
+    )
     batch = defaultdict(list)
     initial_coms = kept_coms = kept_top_level = 0
     writer = pq.ParquetWriter(OUT_COMS_PATH, COMMENT_SCHEMA, compression="snappy")
@@ -142,7 +154,9 @@ def run(force: bool = False):
                 rec = loads(line)
                 initial_coms += 1
                 if initial_coms % 1_000_000 == 0:
-                    print(f"      ... {initial_coms:,} comments gelezen ({kept_coms:,} gekoppeld)")
+                    progress.detail(
+                        f"Scanned {initial_coms:,} comments; linked {kept_coms:,}."
+                    )
 
                 link_id = rec.get("link_id")
                 if link_id not in valid_names:
@@ -177,8 +191,7 @@ def run(force: bool = False):
     finally:
         writer.close()
 
-    # 3. Filterstatistieken opslaan
-    print(f"[3/3] Opslaan van statistieken in {OUT_STATS_PATH}...")
+    progress.step(f"Write filtering statistics to {OUT_STATS_PATH}.")
     stats = pd.DataFrame([
         {"metric": "initial_submissions_raw", "count": initial_subs},
         {"metric": "submissions_dropped_removed", "count": initial_subs - len(subs_clean)},
@@ -190,8 +203,9 @@ def run(force: bool = False):
     ])
     stats.to_csv(OUT_STATS_PATH, index=False)
 
-    print(f"\nKlaar in {time.perf_counter() - t0:.1f}s.")
-    print(stats.to_string(index=False))
+    progress.detail(f"Filtering completed in {time.perf_counter() - t0:.1f}s.")
+    progress.detail(stats.to_string(index=False))
+    progress.complete()
     return stats
 
 

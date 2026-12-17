@@ -12,3 +12,7 @@ data/processed/*
 __pycache__/
 *.py[cod]
 *$py.class
+
+# Model weights
+models/
+*.safetensors

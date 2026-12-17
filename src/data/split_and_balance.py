@@ -31,6 +31,7 @@ import pandas as pd
 from sklearn.model_selection import train_test_split
 
 from src import config
+from src.progress import ProgressReporter, get_progress
 
 logger = logging.getLogger(__name__)
 
@@ -80,11 +81,18 @@ def summarize(name: str, df: pd.DataFrame) -> dict:
     return row
 
 
-def run(force: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
+def run(
+    force: bool = False,
+    progress: ProgressReporter | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    progress = get_progress(progress, "split_and_balance")
+    progress.start(total_steps=4)
+
     if TRAIN_PATH.exists() and TEST_PATH.exists() and not force:
-        logger.info("split_and_balance: outputs exist, skipping (use --force to rebuild)")
+        progress.skip("split outputs already exist; use --force to rebuild")
         return pd.read_parquet(TRAIN_PATH), pd.read_parquet(TEST_PATH)
 
+    progress.step(f"Load processed threads from {INPUT_PATH} and validate verdict labels.")
     df = pd.read_parquet(INPUT_PATH)
 
     n_before = len(df)
@@ -93,14 +101,14 @@ def run(force: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
         logger.warning("split_and_balance: dropped %d rows with a verdict outside %s",
                        n_before - len(df), config.VERDICT_LABELS)
 
+    progress.detail(f"Using {len(df):,} rows with supported labels.")
+    progress.step(
+        "Split by submission_id and stratify by verdict so no submission appears in both sets."
+    )
     train_natural, test = grouped_stratified_split(df)
 
+    progress.step("Undersample the training split to balance verdict classes.")
     train_balanced = undersample(train_natural, seed=config.RANDOM_SEED)
-
-    TRAIN_PATH.parent.mkdir(parents=True, exist_ok=True)
-    train_balanced.to_parquet(TRAIN_PATH, index=False)
-    test.to_parquet(TEST_PATH, index=False)
-
     rows = [
         summarize("full", df),
         summarize("train_natural", train_natural),
@@ -108,16 +116,27 @@ def run(force: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
         summarize("test", test),
     ]
 
+    test_balanced: pd.DataFrame | None = None
     if getattr(config, "MAKE_BALANCED_TEST_VIEW", False):
         test_balanced = undersample(test, seed=config.RANDOM_SEED)
-        test_balanced.to_parquet(TEST_BALANCED_PATH, index=False)
         rows.append(summarize("test_balanced", test_balanced))
+
+    progress.step(
+        f"Save train/test splits and summary under {config.PROCESSED_DATA_DIR} and "
+        f"{SUMMARY_PATH}."
+    )
+    TRAIN_PATH.parent.mkdir(parents=True, exist_ok=True)
+    train_balanced.to_parquet(TRAIN_PATH, index=False)
+    test.to_parquet(TEST_PATH, index=False)
+    if test_balanced is not None:
+        test_balanced.to_parquet(TEST_BALANCED_PATH, index=False)
 
     summary = pd.DataFrame(rows)
     SUMMARY_PATH.parent.mkdir(parents=True, exist_ok=True)
     summary.to_csv(SUMMARY_PATH, index=False)
 
-    logger.info("split_and_balance:\n%s", summary.to_string(index=False))
+    progress.detail(summary.to_string(index=False))
+    progress.complete()
     return train_balanced, test
 
 
