@@ -66,7 +66,7 @@ def merged(predicted_verdict_rq1, predicted_verdict_rq2)
 
 from sklearn.metrics import cohen_kappa_score
 
-def alignment_metrics(predicted_verdict_rq1, predicted_verdict_rq2):
+def alignment_metrics(predicted_verdict_rq1, predicted_verdict_rq2, merged_df):
 
     agreement = merged_df['prediction_rq1'] == merged_df['prediction_rq2']
     agreement_rate = agreement.mean()
@@ -125,7 +125,7 @@ def disagreement_cases(merged_df, tfidf_logreg_rq1, tfidf_logreg_rq2):
 
 
 merged_ = merged(predicted_ver_test_RQ1, predicted_ver_test_RQ2)
-agreement_rate, cohen_kappa = alignment_metrics(merged_['prediction_rq1'], merged_['prediction_rq2'])
+agreement_rate, cohen_kappa = alignment_metrics(merged_['prediction_rq1'], merged_['prediction_rq2'], merged_)
 agreement_matrix = alignment_matrix(merged_['prediction_rq1'], merged_['prediction_rq2'])
 agreement_matrix.savefig('results/figures/rq3_alignment_heatmap.png', dpi=300)
 scatter_plot_prob = scatter_plot_probabilities(merged_['probability_rq1'], merged_['probability_rq2'])
