@@ -2,9 +2,9 @@ import re
 import pandas as pd
 
 # Pas deze drie regels aan zodra src/data/preprocess.py klaar is
-DATA_PATH = "data/interim/labeled_threads.parquet"
+DATA_PATH = "data/processed/train_balanced.parquet"
 BODY_COL = "selftext"
-COMMENT_COL = "top3_comments_raw"
+COMMENT_COL = "comments_clean"
 
 N_SAMPLES = 5      # Aantal willekeurige posts om zelf door te lezen
 MAX_CHARS = 600    # Zet op None om de volledige tekst te tonen
