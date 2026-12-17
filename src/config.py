@@ -24,38 +24,30 @@ Outputs:
 """
 from pathlib import Path
 
-# ---------------------------------------------------------------- paths (both modules)
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 INTERIM_DATA_DIR = PROJECT_ROOT / "data" / "interim"
 PROCESSED_DATA_DIR = PROJECT_ROOT / "data" / "processed"
 RESULTS_DIR = PROJECT_ROOT / "results"
 
-# ---------------------------------------------------------------- labels (split_and_balance)
 VERDICT_LABELS = ["YTA", "NTA"]
 
-# ---------------------------------------------------------------- verdict stripping (preprocess)
-# Building blocks: separators between letters ("Y.T.A", "y t a", "N-T-A"), spellings of
-# "asshole" ("a**hole", "a$$hole") and of "you're".
 _SEP = r"[\s.\-*_]*"
 _ASS = r"a(?:ss|\*{1,3}|s\*{1,2}|\$\$)hole"
 _YOU = r"(?:you\s*['\u2019]?\s*re|you\s+are|u\s+r|ur)"
 
 
 def _acronym(letters: str) -> str:
-    """'yta' -> r'\\by[sep]t[sep]a\\b' so Y.T.A., Y T A and YTA all match."""
     return r"\b" + _SEP.join(letters) + r"\b"
 
 
-# ORDER MATTERS: longer phrases first, so "you're not the asshole" is removed as a whole
-# instead of first matching "not the asshole" and leaving "you're" (or worse, leaving "not").
 VERDICT_STRIP_PATTERNS = [
-    rf"\b{_YOU}\s+not\s+the\s+{_ASS}\b",                 # you're not the asshole  (NTA)
-    rf"\bnot\s+the\s+{_ASS}\b",                           # not the asshole         (NTA)
-    rf"\b{_YOU}\s+(?:\w+\s+)?the\s+{_ASS}\b",             # you're (totally) the asshole (YTA)
-    r"\beveryone\s+sucks\s+here\b",                       # ESH written out
-    rf"\bno\s+{_ASS}s\s+here\b",                          # NAH written out
-    _acronym("ywnbta"),                                   # you would not be the asshole
-    _acronym("ywbta"),                                    # you would be the asshole
+    rf"\b{_YOU}\s+not\s+the\s+{_ASS}\b",
+    rf"\bnot\s+the\s+{_ASS}\b",
+    rf"\b{_YOU}\s+(?:\w+\s+)?the\s+{_ASS}\b",
+    r"\beveryone\s+sucks\s+here\b",
+    rf"\bno\s+{_ASS}s\s+here\b",
+    _acronym("ywnbta"),
+    _acronym("ywbta"),
     _acronym("yta"),
     _acronym("nta"),
     _acronym("esh"),
@@ -63,17 +55,13 @@ VERDICT_STRIP_PATTERNS = [
     _acronym("info"),
 ]
 
-# Single tokens that may NOT appear in comments_tokens after cleaning (leakage check).
 VERDICT_LEAK_TOKENS = ["yta", "nta", "esh", "nah", "info", "ywbta", "ywnbta"]
 
-# Not in the instructions: also strip verdicts from the post body (protects RQ2 against
-# "EDIT: ok, I'm the asshole" added by OP). Default False = exactly the agreed instructions.
 STRIP_VERDICTS_FROM_POSTS = False
 
-# ---------------------------------------------------------------- split (split_and_balance)
 RANDOM_SEED = 42
 TEST_SIZE = 0.2
-MAKE_BALANCED_TEST_VIEW = False   # True -> also write data/processed/test_balanced.parquet
+MAKE_BALANCED_TEST_VIEW = False
 
 from pathlib import Path
 import re
