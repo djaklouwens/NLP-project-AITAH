@@ -28,3 +28,163 @@ Outputs:
     - results/tables/dataset_filtering_stats.csv: Summary counts of kept/dropped threads
       and comments.
 """
+
+from collections import defaultdict
+import json
+from pathlib import Path
+import time
+
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from src import config
+
+try:
+    import orjson
+    loads = orjson.loads
+    READ_MODE, OPEN_KWARGS = "rb", {}
+except ImportError:
+    loads = json.loads
+    READ_MODE, OPEN_KWARGS = "r", {"encoding": "utf-8"}
+
+# Pad- en kolominstellingen (leest automatisch uit src/config.py zodra ingevuld)
+RAW_DIR = Path(getattr(config, "RAW_DATA_DIR", "data/raw"))
+INTERIM_DIR = Path(getattr(config, "INTERIM_DATA_DIR", "data/interim"))
+RESULTS_DIR = Path(getattr(config, "RESULTS_DIR", "results"))
+
+RAW_SUBS_PATH = RAW_DIR / "amitheasshole_submissions.ndjson"
+RAW_COMS_PATH = RAW_DIR / "amitheasshole_comments.ndjson"
+OUT_SUBS_PATH = INTERIM_DIR / "submissions_clean.parquet"
+OUT_COMS_PATH = INTERIM_DIR / "comments_linked.parquet"
+OUT_STATS_PATH = RESULTS_DIR / "tables" / "dataset_filtering_stats.csv"
+
+SUB_COLS = list(getattr(config, "SUBMISSION_COLUMNS", [
+    "id", "name", "title", "selftext", "score",
+    "num_comments", "upvote_ratio", "removed_by_category", "edited",
+]))
+
+COMMENT_SCHEMA = pa.schema([
+    ("id", pa.string()),
+    ("name", pa.string()),
+    ("link_id", pa.string()),
+    ("parent_id", pa.string()),
+    ("author", pa.string()),
+    ("body", pa.string()),
+    ("score", pa.int64()),
+    ("stickied", pa.bool_()),
+    ("distinguished", pa.string()),
+    ("controversiality", pa.int64()),
+    ("edited", pa.bool_()),
+    ("is_top_level", pa.bool_()),
+])
+
+REMOVED_MARKERS = {"", "[removed]", "[deleted]"}
+CHUNK_SIZE = 250_000
+
+
+def run():
+    t0 = time.perf_counter()
+    INTERIM_DIR.mkdir(parents=True, exist_ok=True)
+    OUT_STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+    # 1. Laad submissions en filter verwijderde/lege posts direct weg
+    print(f"[1/3] Laden van submissions uit {RAW_SUBS_PATH}...")
+    rows = []
+    with open(RAW_SUBS_PATH, READ_MODE, **OPEN_KWARGS) as f:
+        for line in f:
+            if line.strip():
+                rec = loads(line)
+                rows.append({col: rec.get(col) for col in SUB_COLS})
+
+    subs = pd.DataFrame(rows)
+    initial_subs = len(subs)
+
+    subs["id"] = subs["id"].astype(str)
+    subs["name"] = subs["name"].fillna("t3_" + subs["id"]).astype(str)
+    subs = subs.drop_duplicates(subset="name")
+
+    selftext_clean = subs["selftext"].fillna("").astype(str).str.strip().str.lower()
+    rem_cat_clean = subs["removed_by_category"].fillna("").astype(str).str.strip().str.lower()
+    keep_mask = ~selftext_clean.isin(REMOVED_MARKERS) & rem_cat_clean.isin({"", "none", "null", "nan"})
+
+    subs_clean = subs.loc[keep_mask].copy().reset_index(drop=True)
+    for col in ("id", "name", "title", "selftext", "removed_by_category"):
+        subs_clean[col] = subs_clean[col].astype("string")
+    for col in ("score", "num_comments", "upvote_ratio"):
+        subs_clean[col] = pd.to_numeric(subs_clean[col], errors="coerce")
+    subs_clean["edited"] = ~subs_clean["edited"].isin([None, False, 0, "false", "False", ""])
+
+    subs_clean.to_parquet(OUT_SUBS_PATH, index=False)
+    valid_names = set(subs_clean["name"])
+    print(f"      -> {len(subs_clean):,} van {initial_subs:,} submissions behouden.")
+
+    # 2. Stream comments in chunks, koppel aan behouden submissions en schrijf direct weg
+    print(f"[2/3] Streamen en koppelen van comments uit {RAW_COMS_PATH}...")
+    batch = defaultdict(list)
+    initial_coms = kept_coms = kept_top_level = 0
+    writer = pq.ParquetWriter(OUT_COMS_PATH, COMMENT_SCHEMA, compression="snappy")
+
+    try:
+        with open(RAW_COMS_PATH, READ_MODE, **OPEN_KWARGS) as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                rec = loads(line)
+                initial_coms += 1
+                if initial_coms % 1_000_000 == 0:
+                    print(f"      ... {initial_coms:,} comments gelezen ({kept_coms:,} gekoppeld)")
+
+                link_id = rec.get("link_id")
+                if link_id not in valid_names:
+                    continue
+
+                cid = str(rec.get("id") or "")
+                parent_id = str(rec.get("parent_id") or "")
+                is_top = parent_id == link_id
+
+                batch["id"].append(cid)
+                batch["name"].append(str(rec.get("name") or f"t1_{cid}"))
+                batch["link_id"].append(link_id)
+                batch["parent_id"].append(parent_id)
+                batch["author"].append(rec.get("author"))
+                batch["body"].append(rec.get("body"))
+                batch["score"].append(int(rec["score"]) if rec.get("score") is not None else 0)
+                batch["stickied"].append(bool(rec.get("stickied")))
+                batch["distinguished"].append(rec.get("distinguished"))
+                batch["controversiality"].append(int(rec["controversiality"]) if rec.get("controversiality") is not None else 0)
+                batch["edited"].append(rec.get("edited") not in (None, False, 0, "false", "False", ""))
+                batch["is_top_level"].append(is_top)
+
+                kept_coms += 1
+                kept_top_level += int(is_top)
+
+                if len(batch["id"]) >= CHUNK_SIZE:
+                    writer.write_table(pa.table(dict(batch), schema=COMMENT_SCHEMA))
+                    batch.clear()
+
+        if batch["id"]:
+            writer.write_table(pa.table(dict(batch), schema=COMMENT_SCHEMA))
+    finally:
+        writer.close()
+
+    # 3. Filterstatistieken opslaan
+    print(f"[3/3] Opslaan van statistieken in {OUT_STATS_PATH}...")
+    stats = pd.DataFrame([
+        {"metric": "initial_submissions_raw", "count": initial_subs},
+        {"metric": "submissions_dropped_removed", "count": initial_subs - len(subs_clean)},
+        {"metric": "final_kept_submissions", "count": len(subs_clean)},
+        {"metric": "initial_comments_raw", "count": initial_coms},
+        {"metric": "final_kept_comments_total", "count": kept_coms},
+        {"metric": "final_kept_top_level_comments", "count": kept_top_level},
+        {"metric": "final_kept_nested_comments", "count": kept_coms - kept_top_level},
+    ])
+    stats.to_csv(OUT_STATS_PATH, index=False)
+
+    print(f"\nKlaar in {time.perf_counter() - t0:.1f}s.")
+    print(stats.to_string(index=False))
+    return stats
+
+
+if __name__ == "__main__":
+    run()

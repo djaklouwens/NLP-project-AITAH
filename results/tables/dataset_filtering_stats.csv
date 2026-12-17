@@ -1,0 +1,8 @@
+metric,count
+initial_submissions_raw,320671
+submissions_dropped_removed,252663
+final_kept_submissions,68008
+initial_comments_raw,14560130
+final_kept_comments_total,8501390
+final_kept_top_level_comments,4811996
+final_kept_nested_comments,3689394
