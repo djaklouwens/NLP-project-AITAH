@@ -7,4 +7,4 @@ data/processed/*
 !data/processed/.gitkeep
 *.ndjson
 *.parquet
-src/__pycache__/
+src/__pycache__/*
