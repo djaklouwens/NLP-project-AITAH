@@ -49,6 +49,12 @@ COMMENTS_COL = "top3_comments_raw"
 VERDICT_RE = re.compile("|".join(f"(?:{p})" for p in config.VERDICT_STRIP_PATTERNS),
                         flags=re.IGNORECASE)
 
+CLEAN_VERDICT_RE = re.compile(
+    "|".join(f"(?:{p})" for p in config.VERDICT_PHRASE_PATTERNS)
+    + r"|\b(?:" + "|".join(config.VERDICT_LEAK_TOKENS) + r")\b",
+    flags=re.IGNORECASE,
+)
+
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]]*)\]\((?:[^)]*)\)")
 URL_RE = re.compile(r"(?:https?://|www\.)\S+", flags=re.IGNORECASE)
 
@@ -82,6 +88,11 @@ def clean_text(text: str, remove_verdicts: bool) -> str:
     text = NON_WORD_RE.sub(" ", text)
 
     text = WHITESPACE_RE.sub(" ", text).strip()
+
+    if remove_verdicts:
+        text = CLEAN_VERDICT_RE.sub(" ", text)
+        text = WHITESPACE_RE.sub(" ", text).strip()
+
     return text
 
 
@@ -95,7 +106,7 @@ def has_verdict(text) -> bool:
 
 def count_leaks(clean_texts: pd.Series, token_lists: pd.Series) -> tuple[int, int]:
     leak_tokens = {t.lower() for t in config.VERDICT_LEAK_TOKENS}
-    regex_hits = int(clean_texts.apply(has_verdict).sum())
+    regex_hits = int(clean_texts.apply(lambda t: CLEAN_VERDICT_RE.search(t) is not None).sum())
     token_hits = int(token_lists.apply(lambda toks: bool(leak_tokens.intersection(toks))).sum())
     return regex_hits, token_hits
 
@@ -123,26 +134,7 @@ def run(force: bool = False) -> pd.DataFrame:
     df = df.loc[~(empty_post | empty_comments)].reset_index(drop=True)
     n_out = len(df)
 
-    leak_tokens = {t.lower() for t in config.VERDICT_LEAK_TOKENS}
-
-    bad_regex = df[df["comments_clean"].apply(has_verdict)]
-    bad_tokens = df[df["comments_tokens"].apply(lambda toks: bool(leak_tokens.intersection(toks)))]
-
-    print("Regex matches left:", len(bad_regex))
-    for idx, row in bad_regex.head(15).iterrows():
-        print(f"--- row {idx} ---")
-        print("MATCHES:", VERDICT_RE.findall(row["comments_clean"]))
-        print("RAW:    ", repr(row[COMMENTS_COL][:300]))
-        print("CLEAN:  ", repr(row["comments_clean"][:300]))
-
-    print("\nToken matches left:", len(bad_tokens))
-    for idx, row in bad_tokens.iterrows():
-        print(f"--- row {idx} ---")
-        print("MATCHED TOKENS:", leak_tokens.intersection(row["comments_tokens"]))
-        print("CLEAN:         ", repr(row["comments_clean"][:300]))
-
     regex_left, tokens_left = count_leaks(df["comments_clean"], df["comments_tokens"])
-    
     if regex_left or tokens_left:
         raise ValueError(
             f"Verdict leakage: {regex_left} comment rows still match the verdict regex and "

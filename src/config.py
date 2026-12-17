@@ -31,7 +31,7 @@ RESULTS_DIR = PROJECT_ROOT / "results"
 
 VERDICT_LABELS = ["YTA", "NTA"]
 
-_SEP = r"[\s.\-*_]*"
+_SEP = r"[\s.\-*_/]*"
 _ASS = r"a(?:ss|\*{1,3}|s\*{1,2}|\$\$)hole"
 _YOU = r"(?:you\s*['\u2019]?\s*re|you\s+are|u\s+r|ur)"
 
@@ -40,12 +40,15 @@ def _acronym(letters: str) -> str:
     return r"\b" + _SEP.join(letters) + r"\b"
 
 
-VERDICT_STRIP_PATTERNS = [
+VERDICT_PHRASE_PATTERNS = [
     rf"\b{_YOU}\s+not\s+the\s+{_ASS}\b",
     rf"\bnot\s+the\s+{_ASS}\b",
     rf"\b{_YOU}\s+(?:\w+\s+)?the\s+{_ASS}\b",
     r"\beveryone\s+sucks\s+here\b",
     rf"\bno\s+{_ASS}s\s+here\b",
+]
+
+VERDICT_STRIP_PATTERNS = VERDICT_PHRASE_PATTERNS + [
     _acronym("ywnbta"),
     _acronym("ywbta"),
     _acronym("yta"),
