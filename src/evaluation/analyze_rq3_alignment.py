@@ -51,11 +51,11 @@ verdict_test_RQ2 = pd.read_parquet('results/data/test.parquet')
 tfidf_logreg_rq1 = joblib.load('models/rq1_comments_tfidf_logreg.joblib')
 tfidf_logreg_rq2 = joblib.load('models/rq2_posts_tfidf_logreg.joblib')
 
+prob_rq1 = pd.read_parquet('results/tables/rq1_test_predictions.parquet')['rq1_prob_yta']
+prob_rq2 = pd.read_parquet('results/tables/rq2_test_predictions.parquet')['rq2_prob_yta']
 
 
 
-###### probabilities nodig voor scatter plot en correlatie
-prob_rq1 = model.predict_proba() iets in deze richtinf
 
 def merged(predicted_verdict_rq1, predicted_verdict_rq2)
 
@@ -87,13 +87,41 @@ def scatter_plot_probabilities(prob_rq1, prob_rq2):
     plt.figure(figsize=(8, 6))
     plt.scatter(prob_rq1, prob_rq2, alpha=0.5)
     plt.xlabel('RQ1 Predicted YTA Probability')
-    plt.ylabel('RQ2 Predicted YTA Probability')
+    plt.ylabel('RQ2 Pedicted YTA Probability')
     plt.title('Scatter Plot of RQ1 vs RQ2 Predicted Probabilities')
     plt.grid(True)
     plt.tight_layout()
     plt.savefig('results/figures/rq3_probability_scatter.png', dpi=300)
     plt.show()
 
+
+def disagreement_cases(merged_df, tfidf_logreg_rq1, tfidf_logreg_rq2):
+
+    # Select submissions where RQ1 and RQ2 disagree
+    disagreement_df = merged_df[
+        merged_df['prediction_rq1'] != merged_df['prediction_rq2']
+    ].copy()
+
+    # Get TF-IDF feature names
+    feature_names_rq1 = tfidf_logreg_rq1.named_steps['tfidf'].get_feature_names_out()
+    feature_names_rq2 = tfidf_logreg_rq2.named_steps['tfidf'].get_feature_names_out()
+
+    # Transform post and comment text into TF-IDF matrices
+    post_tfidf = tfidf_logreg_rq1.named_steps['tfidf'].transform(disagreement_df['post_clean'])
+    comments_tfidf = tfidf_logreg_rq2.named_steps['tfidf'].transform(disagreement_df['comments_clean'])
+
+    # Extract the features with a non-zero TF-IDF value
+    disagreement_df['post_features'] = [
+        feature_names_rq1[row.nonzero()[1]].tolist()
+        for row in post_tfidf
+    ]
+
+    disagreement_df['comment_features'] = [
+        feature_names_rq2[row.nonzero()[1]].tolist()
+        for row in comments_tfidf
+    ]
+
+    return disagreement_df
 
 
 merged_ = merged(predicted_ver_test_RQ1, predicted_ver_test_RQ2)
@@ -102,22 +130,13 @@ agreement_matrix = alignment_matrix(merged_['prediction_rq1'], merged_['predicti
 agreement_matrix.savefig('results/figures/rq3_alignment_heatmap.png', dpi=300)
 scatter_plot_prob = scatter_plot_probabilities(merged_['probability_rq1'], merged_['probability_rq2'])
 scatter_plot_prob.savefig('results/figures/rq3_probability_scatter.png', dpi=300)
+disagreement_df_rq1 = disagreement_cases(merged_, tfidf_logreg_rq1, tfidf_logreg_rq2)['post_features']
+disagreement_df_rq2 = disagreement_cases(merged_, tfidf_logreg_rq1, tfidf_logreg_rq2)['comment_features']
 
 
 
-from pandas import DataFrame
-import pandas as pd
 
 
-id = '#nog te bepalen'  # Placeholder for the actual ID column name used in the datasets
-def Merge_results(result_post, result_comment):
-   """"input:
-         result_post: DataFrame containing RQ2 post-based predictions and metadata
-         result_comment: DataFrame containing RQ1 comment-based predictions and metadata
-       output:
-         merged: DataFrame containing the merged results of RQ1 and RQ2 predictions along with metadata
-   """      
-         merged = pd.merge(result_post, result_comment, on=id, how='inner', suffixes=('post', 'comment'))
-   return merged
+
 
    
