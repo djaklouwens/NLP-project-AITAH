@@ -7,4 +7,8 @@ data/processed/*
 !data/processed/.gitkeep
 *.ndjson
 *.parquet
-src/__pycache__/*
+
+# Python bytecode and cache directories
+__pycache__/
+*.py[cod]
+*$py.class
