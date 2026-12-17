@@ -53,6 +53,13 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--from-stage",
+        choices=STAGE_NAMES,
+        default=None,
+        metavar="STAGE",
+        help="Start at this stage and run all subsequent stages in pipeline order.",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Allow stages to overwrite their existing outputs.",
@@ -86,9 +93,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         LOGGER.error("'all' cannot be combined with individual stage names.")
         return 2
 
+    if args.from_stage is not None and args.stages != ["all"]:
+        LOGGER.error("'--from-stage' cannot be combined with '--stages'.")
+        return 2
+
     config.ensure_directories()
-    selected = set(STAGE_NAMES if args.stages == ["all"] else args.stages)
-    stages_to_run = [(name, module) for name, module in STAGES if name in selected]
+
+    if args.from_stage is not None:
+        start_idx = STAGE_NAMES.index(args.from_stage)
+        stages_to_run = list(STAGES[start_idx:])
+    else:
+        selected = set(STAGE_NAMES if args.stages == ["all"] else args.stages)
+        stages_to_run = [(name, module) for name, module in STAGES if name in selected]
 
     for index, (name, module_name) in enumerate(stages_to_run, start=1):
         runner = _get_stage_runner(module_name)
